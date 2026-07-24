@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bazaar Walk — 360° Grocery Street View</title>
+
+<!-- Tailwind CSS (CDN) -->
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- Lucide Icons (CDN) -->
+<script src="https://unpkg.com/lucide@latest"></script>
+
+<!-- Pannellum 360° Panorama Viewer (CDN) -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pannellum@2.5.6/build/pannellum.css">
+<script src="https://cdn.jsdelivr.net/npm/pannellum@2.5.6/build/pannellum.js"></script>
+
+<style>
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+  #panoramaContainer { position: fixed; inset: 64px 0 0 0; background: #000; }
+  #panorama { width: 100%; height: 100%; }
+
+  /* ---------- Pannellum hotspot resets (so we can render fully custom markup) ---------- */
+  .pnlm-hotspot.nav-hotspot,
+  .pnlm-hotspot.product-hotspot {
+    background: transparent !important;
+    border: none !important;
+    width: auto !important;
+    height: auto !important;
+  }
+  .pnlm-tooltip.pnlm-hotspot { cursor: pointer; }
+
+  /* Navigation arrow hotspot */
+  .nav-hotspot .hotspot-inner {
+    display: flex; align-items: center; gap: 6px;
+    background: rgba(15, 23, 42, 0.85);
+    color: #fff; padding: 8px 14px; border-radius: 999px;
+    border: 2px solid rgba(255,255,255,0.8);
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+    transition: transform .15s ease, background .15s ease;
+    transform: translate(-50%, -50%);
+  }
+  .nav-hotspot:hover .hotspot-inner { transform: translate(-50%, -50%) scale(1.08); background: rgba(37, 99, 235, 0.95); }
+  .nav-hotspot .hotspot-inner svg { width: 16px; height: 16px; }
+  .nav-arrow-bounce { animation: navBounce 1.6s ease-in-out infinite; }
+  @keyframes navBounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-3px); }
+  }
+
+  /* Product hotspot (shopping bag) */
+  .product-hotspot .hotspot-inner {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    width: 42px; height: 42px; border-radius: 999px;
+    background: linear-gradient(135deg,#f59e0b,#ea580c);
+    color: #fff; border: 3px solid #fff;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+    transform: translate(-50%, -50%);
+    transition: transform .15s ease;
+  }
+  .product-hotspot:hover .hotspot-inner { transform: translate(-50%, -50%) scale(1.12); }
+  .product-hotspot .hotspot-inner svg { width: 20px; height: 20px; }
+  .product-hotspot .ring {
+    position: absolute; inset: -6px; border-radius: 999px;
+    border: 2px solid rgba(245,158,11,0.65);
+    animation: ringPulse 2.2s ease-out infinite;
+  }
+  @keyframes ringPulse {
+    0% { transform: scale(0.9); opacity: 0.9; }
+    100% { transform: scale(1.9); opacity: 0; }
+  }
+  /* Strong highlight burst triggered by search teleport */
+  .pulse-highlight .hotspot-inner {
+    animation: teleportPulse 0.9s ease-in-out 3;
+  }
+  @keyframes teleportPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(37,99,235,0.9); }
+    50% { box-shadow: 0 0 0 16px rgba(37,99,235,0); }
+  }
+
+  /* Drawer / modal transitions */
+  .drawer-panel { transition: transform .3s ease; }
+  .modal-backdrop { transition: opacity .2s ease; }
+
+  /* Search dropdown scroll */
+  #searchResults { max-height: 60vh; overflow-y: auto; }
+
+  /* Minimap radar cone */
+  #radarCone { transform-origin: 0px 0px; transition: transform .08s linear; }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgba(100,116,139,0.5); border-radius: 999px; }
+</style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans">
+
+<!-- ============================================================ HEADER ============================================================ -->
+<header class="fixed top-0 inset-x-0 h-16 z-40 bg-slate-900/95 backdrop-blur border-b border-slate-800 flex items-center gap-3 px-4">
+  <div class="flex items-center gap-2 shrink-0">
+    <i data-lucide="shopping-basket" class="text-emerald-400 w-6 h-6"></i>
+    <span class="font-bold text-lg tracking-tight hidden sm:inline">Bazaar Walk</span>
+  </div>
+
+  <!-- Search -->
+  <div id="searchWrap" class="relative flex-1 max-w-xl mx-auto">
+    <div class="relative">
+      <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"></i>
+      <input id="searchInput" type="text" autocomplete="off" placeholder="Search products or aisles… (e.g. apples, bakery)"
+        class="w-full bg-slate-800 border border-slate-700 rounded-full pl-9 pr-9 py-2 text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      <button id="searchClearBtn" class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+    <!-- Autocomplete dropdown -->
+    <div id="searchResults" class="hidden absolute mt-2 w-full bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden z-50"></div>
+  </div>
+
+  <!-- Aisle jump -->
+  <div class="hidden md:flex items-center gap-1 shrink-0">
+    <i data-lucide="map-pin" class="w-4 h-4 text-slate-400"></i>
+    <select id="aisleJump" class="bg-slate-800 border border-slate-700 rounded-lg text-sm px-2 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+      <option value="">Jump to aisle…</option>
+    </select>
+  </div>
+
+  <!-- Cart trigger -->
+  <button id="cartBtn" class="relative shrink-0 flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 transition rounded-full px-4 py-2 text-sm font-semibold">
+    <i data-lucide="shopping-cart" class="w-4 h-4"></i>
+    <span class="hidden sm:inline">Cart</span>
+    <span id="cartBadge" class="absolute -top-2 -right-2 bg-red-500 text-white text-[11px] leading-none rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1 hidden">0</span>
+  </button>
+</header>
+
+<!-- ============================================================ PANORAMA ============================================================ -->
+<div id="panoramaContainer">
+  <div id="panorama"></div>
+
+  <!-- Current location badge -->
+  <div class="absolute top-3 left-3 bg-slate-900/85 backdrop-blur border border-slate-700 rounded-lg px-3 py-1.5 text-sm flex items-center gap-2 z-20 pointer-events-none">
+    <i data-lucide="navigation-2" class="w-4 h-4 text-emerald-400"></i>
+    <span id="currentNodeLabel" class="font-medium">Loading…</span>
+  </div>
+
+  <!-- ---------------- Minimap (bottom-left) ---------------- -->
+  <div class="absolute bottom-3 left-3 z-20 bg-slate-900/85 backdrop-blur border border-slate-700 rounded-xl p-2 shadow-2xl">
+    <div class="text-[11px] uppercase tracking-wide text-slate-400 px-1 pb-1 flex items-center gap-1">
+      <i data-lucide="map" class="w-3.5 h-3.5"></i> Store Map
+    </div>
+    <svg id="minimapSvg" viewBox="0 0 100 100" width="160" height="160" class="rounded-lg bg-slate-800">
+      <!-- Aisle zones -->
+      <g id="minimapZones"></g>
+      <!-- Player marker + radar cone -->
+      <g id="playerMarker" transform="translate(0,0)">
+        <g id="radarCone">
+          <path d="M 0 0 L -9 -16 A 18 18 0 0 1 9 -16 Z" fill="rgba(16,185,129,0.35)"></path>
+        </g>
+        <circle r="3.2" fill="#10b981" stroke="white" stroke-width="1"></circle>
+      </g>
+    </svg>
+  </div>
+</div>
+
+<!-- ============================================================ PRODUCT DRAWER (MODAL) ============================================================ -->
+<div id="productModalBackdrop" class="modal-backdrop hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+  <div id="productModal" class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+    <div class="relative">
+      <button id="productModalClose" class="absolute top-3 right-3 bg-slate-800/80 hover:bg-slate-700 rounded-full p-1.5 z-10">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+      <img id="productModalImg" src="" alt="" class="w-full h-52 object-cover bg-slate-800" />
+    </div>
+    <div class="p-5">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h3 id="productModalTitle" class="text-lg font-bold leading-snug"></h3>
+          <p id="productModalBrand" class="text-sm text-slate-400"></p>
+        </div>
+        <span id="productModalStock" class="shrink-0 text-xs font-semibold px-2 py-1 rounded-full"></span>
+      </div>
+
+      <div class="flex items-center justify-between mt-4">
+        <div class="text-2xl font-extrabold text-emerald-400">
+          $<span id="productModalPrice"></span> <span id="productModalUnit" class="text-sm font-normal text-slate-400"></span>
+        </div>
+        <span id="productModalShelf" class="text-xs bg-slate-800 border border-slate-700 rounded-full px-3 py-1 text-slate-300"></span>
+      </div>
+
+      <div class="flex items-center gap-3 mt-5">
+        <div class="flex items-center border border-slate-700 rounded-lg overflow-hidden">
+          <button id="productModalDecr" class="px-3 py-2 hover:bg-slate-800">−</button>
+          <span id="productModalQty" class="px-4 py-2 min-w-[2.5rem] text-center">1</span>
+          <button id="productModalIncr" class="px-3 py-2 hover:bg-slate-800">+</button>
+        </div>
+        <button id="productModalAddBtn" class="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed transition rounded-lg py-2.5 font-semibold flex items-center justify-center gap-2">
+          <i data-lucide="shopping-cart" class="w-4 h-4"></i> Add to Cart
+        </button>
+      </div>
+      <p id="productModalSku" class="text-xs text-slate-500 mt-3"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ CART DRAWER ============================================================ -->
+<div id="cartBackdrop" class="modal-backdrop hidden fixed inset-0 bg-black/50 z-50"></div>
+<div id="cartDrawer" class="drawer-panel fixed top-0 right-0 h-full w-full sm:w-96 bg-slate-900 border-l border-slate-700 z-50 translate-x-full flex flex-col">
+  <div class="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+    <h3 class="font-bold text-lg flex items-center gap-2"><i data-lucide="shopping-cart" class="w-5 h-5 text-emerald-400"></i> Your Cart</h3>
+    <button id="cartCloseBtn" class="hover:bg-slate-800 rounded-full p-1.5"><i data-lucide="x" class="w-5 h-5"></i></button>
+  </div>
+
+  <div id="cartItems" class="flex-1 overflow-y-auto px-5 py-3 space-y-3"></div>
+
+  <div id="cartEmptyState" class="flex-1 flex flex-col items-center justify-center text-slate-500 gap-2 px-5">
+    <i data-lucide="shopping-basket" class="w-10 h-10"></i>
+    <p class="text-sm">Your cart is empty.</p>
+    <p class="text-xs text-slate-600">Walk the aisles and tap a product hotspot to add items.</p>
+  </div>
+
+  <div class="border-t border-slate-800 px-5 py-4 space-y-3">
+    <div class="flex items-center justify-between text-sm text-slate-400">
+      <span>Subtotal</span>
+      <span id="cartSubtotal">$0.00</span>
+    </div>
+    <div class="flex items-center justify-between font-bold text-lg">
+      <span>Total</span>
+      <span id="cartTotal">$0.00</span>
+    </div>
+    <button id="checkoutBtn" class="w-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed transition rounded-lg py-3 font-semibold flex items-center justify-center gap-2">
+      <i data-lucide="credit-card" class="w-4 h-4"></i> Checkout
+    </button>
+  </div>
+</div>
+
+<!-- ============================================================ TOAST ============================================================ -->
+<div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-800 border border-slate-600 text-sm px-4 py-2.5 rounded-full shadow-2xl z-[60] flex items-center gap-2"></div>
+
+<script>
+/* =====================================================================================
+   DATA ENGINE — Embedded JSON-schema-shaped database (aisles / nodes / products)
+   In production this would be fetched from an API; here it is embedded for a
+   fully self-contained, single-file prototype.
+===================================================================================== */
+
+// --- Lightweight inline placeholder-image generators (keeps the file 100% self-contained) ---
+function panoramaImage(label, top, bottom, accent) {
+  const stripes = Array.from({ length: 8 })
+    .map((_, i) => `<rect x="${i * 256}" y="470" width="3" height="560" fill="${accent}" opacity="0.22"/>`)
+    .join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="1024" viewBox="0 0 2048 1024">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${top}"/><stop offset="100%" stop-color="${bottom}"/>
+      </linearGradient>
+    </defs>
+    <rect width="2048" height="1024" fill="url(#sky)"/>
+    <rect y="470" width="2048" height="554" fill="#1e293b"/>
+    ${stripes}
+    <text x="1024" y="450" font-family="Arial, sans-serif" font-size="58" font-weight="700" fill="white" text-anchor="middle" opacity="0.9">${label}</text>
+    <text x="1024" y="500" font-family="Arial, sans-serif" font-size="24" fill="white" text-anchor="middle" opacity="0.55">360° prototype panorama — drag to look around</text>
+  </svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+function productImage(emoji, bg) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+    <rect width="400" height="300" fill="${bg}"/>
+    <text x="200" y="185" font-size="120" text-anchor="middle">${emoji}</text>
+  </svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+const DATA = {
+  aisles: [
+    { aisleId: 'aisle-entrance', name: 'Store Entrance', category: 'entrance' },
+    { aisleId: 'aisle-produce',  name: 'Produce',         category: 'produce'  },
+    { aisleId: 'aisle-bakery',   name: 'Bakery',           category: 'bakery'   }
+  ],
+
+  products: {
+    'prod-apple': {
+      sku: 'PRD-1001', title: 'Organic Honeycrisp Apples', brand: "Nature's Best",
+      price: 3.99, unit: 'lb', inStock: true,
+      imageUrl: productImage('🍎', '#fee2e2')
+    },
+    'prod-avocado': {
+      sku: 'PRD-1002', title: 'Hass Avocados', brand: 'FreshFarm',
+      price: 1.49, unit: 'each', inStock: true,
+      imageUrl: productImage('🥑', '#dcfce7')
+    },
+    'prod-bread': {
+      sku: 'PRD-2001', title: 'Artisan Sourdough Bread', brand: 'Village Bakery',
+      price: 5.49, unit: 'loaf', inStock: false,
+      imageUrl: productImage('🍞', '#fef3c7')
+    }
+  },
+
+  nodes: [
+    {
+      nodeId: 'node-entrance',
+      aisleId: 'aisle-entrance',
+      title: 'Store Entrance',
+      imageUrl: panoramaImage('STORE ENTRANCE', '#0ea5e9', '#0369a1', '#38bdf8'),
+      minimap: { x: 0.14, y: 0.85 },
+      navigationEdges: [
+        { targetNodeId: 'node-produce', pitch: 0, yaw: 0, label: 'Enter Produce Aisle' }
+      ],
+      productAnchors: []
+    },
+    {
+      nodeId: 'node-produce',
+      aisleId: 'aisle-produce',
+      title: 'Produce Aisle',
+      imageUrl: panoramaImage('PRODUCE AISLE', '#22c55e', '#15803d', '#4ade80'),
+      minimap: { x: 0.46, y: 0.5 },
+      navigationEdges: [
+        { targetNodeId: 'node-entrance', pitch: 0, yaw: 180, label: 'Back to Entrance' },
+        { targetNodeId: 'node-bakery',   pitch: 0, yaw: 80,  label: 'To Bakery Aisle'   }
+      ],
+      productAnchors: [
+        { productId: 'prod-apple',   pitch: -8,  yaw: 25, shelfLevel: 'eye' },
+        { productId: 'prod-avocado', pitch: -20, yaw: 55, shelfLevel: 'low' }
+      ]
+    },
+    {
+      nodeId: 'node-bakery',
+      aisleId: 'aisle-bakery',
+      title: 'Bakery Aisle',
+      imageUrl: panoramaImage('BAKERY AISLE', '#f59e0b', '#b45309', '#fbbf24'),
+      minimap: { x: 0.78, y: 0.26 },
+      navigationEdges: [
+        { targetNodeId: 'node-produce', pitch: 0, yaw: 260, label: 'Back to Produce' }
+      ],
+      productAnchors: [
+        { productId: 'prod-bread', pitch: -5, yaw: 40, shelfLevel: 'eye' }
+      ]
+    }
+  ]
+};
+
+const SHELF_LABELS = { top: 'Top Shelf', eye: 'Eye Level', low: 'Low Shelf' };
+
+/* =====================================================================================
+   APPLICATION STATE
+===================================================================================== */
+const state = {
+  viewer: null,
+  currentNodeId: null,
+  cart: {},          // productId -> quantity
+  activeProductId: null, // product currently open in the product drawer
+  modalQty: 1
+};
+
+const nodesById = Object.fromEntries(DATA.nodes.map(n => [n.nodeId, n]));
+const aislesById = Object.fromEntries(DATA.aisles.map(a => [a.aisleId, a]));
+
+function findNodeForProduct(productId) {
+  for (const node of DATA.nodes) {
+    const anchor = node.productAnchors.find(a => a.productId === productId);
+    if (anchor) return { node, anchor };
+  }
+  return null;
+}
+
+/* =====================================================================================
+   PANORAMIC VIEWER ENGINE (Pannellum) — built dynamically from DATA
+===================================================================================== */
+function buildPannellumConfig() {
+  const scenes = {};
+  DATA.nodes.forEach(node => {
+    scenes[node.nodeId] = {
+      title: node.title,
+      type: 'equirectangular',
+      panorama: node.imageUrl,
+      hfov: 110,
+      pitch: 0,
+      yaw: 0,
+      hotSpots: [
+        ...node.navigationEdges.map(edge => ({
+          id: `hotspot-nav-${node.nodeId}-${edge.targetNodeId}`,
+          pitch: edge.pitch,
+          yaw: edge.yaw,
+          type: 'scene',
+          sceneId: edge.targetNodeId,
+          cssClass: 'nav-hotspot',
+          createTooltipFunc: createNavHotspotEl,
+          createTooltipArgs: edge.label
+        })),
+        ...node.productAnchors.map(anchor => ({
+          id: `hotspot-product-${anchor.productId}`,
+          pitch: anchor.pitch,
+          yaw: anchor.yaw,
+          type: 'info',
+          cssClass: 'product-hotspot',
+          createTooltipFunc: createProductHotspotEl,
+          createTooltipArgs: anchor.productId,
+          clickHandlerFunc: (e, productId) => openProductDrawer(productId),
+          clickHandlerArgs: anchor.productId
+        }))
+      ]
+    };
+  });
+
+  return {
+    default: {
+      firstScene: DATA.nodes[0].nodeId,
+      sceneFadeDuration: 600,
+      autoLoad: true,
+      compass: false,
+      showZoomCtrl: true,
+      showFullscreenCtrl: false
+    },
+    scenes
+  };
+}
+
+// Custom nav-arrow hotspot markup
+function createNavHotspotEl(hotSpotDiv, label) {
+  hotSpotDiv.classList.add('nav-hotspot');
+  hotSpotDiv.innerHTML = `
+    <div class="hotspot-inner nav-arrow-bounce">
+      <i data-lucide="arrow-up-circle"></i>
+      <span>${label}</span>
+    </div>`;
+  refreshIcons();
+}
+
+// Custom shopping-bag product hotspot markup
+function createProductHotspotEl(hotSpotDiv, productId) {
+  hotSpotDiv.classList.add('product-hotspot');
+  hotSpotDiv.id = `hotspot-product-${productId}`;
+  hotSpotDiv.innerHTML = `
+    <div class="hotspot-inner">
+      <div class="ring"></div>
+      <i data-lucide="shopping-bag"></i>
+    </div>`;
+  refreshIcons();
+}
+
+function refreshIcons() {
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function initViewer() {
+  state.viewer = window.pannellum.viewer('panorama', buildPannellumConfig());
+  state.currentNodeId = DATA.nodes[0].nodeId;
+
+  state.viewer.on('scenechange', sceneId => {
+    state.currentNodeId = sceneId;
+    updateCurrentNodeLabel();
+    updateMinimapPosition();
+    refreshIcons();
+  });
+
+  updateCurrentNodeLabel();
+  updateMinimapPosition();
+  startRadarLoop();
+}
+
+function updateCurrentNodeLabel() {
+  const node = nodesById[state.currentNodeId];
+  const aisle = aislesById[node.aisleId];
+  document.getElementById('currentNodeLabel').textContent = `${node.title} · ${aisle.name}`;
+}
+
+/* =====================================================================================
+   SEARCH & TELEPORTATION ENGINE
+===================================================================================== */
+const searchInput = document.getElementById('searchInput');
+const searchResults = document.getElementById('searchResults');
+const searchClearBtn = document.getElementById('searchClearBtn');
+
+function runSearch(query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return { products: [], aisles: [] };
+
+  const products = Object.entries(DATA.products)
+    .filter(([, p]) => [p.title, p.brand, p.sku].some(f => f.toLowerCase().includes(q)))
+    .map(([id, p]) => ({ id, ...p }));
+
+  const aisles = DATA.aisles.filter(a => a.name.toLowerCase().includes(q) || a.category.toLowerCase().includes(q));
+
+  return { products, aisles };
+}
+
+function renderSearchResults(query) {
+  const { products, aisles } = runSearch(query);
+
+  if (!products.length && !aisles.length) {
+    searchResults.innerHTML = `<div class="p-4 text-sm text-slate-500">No matches for "${escapeHtml(query)}".</div>`;
+    searchResults.classList.remove('hidden');
+    return;
+  }
+
+  let html = '';
+  if (products.length) {
+    html += `<div class="px-3 pt-3 pb-1 text-[11px] uppercase tracking-wide text-slate-500">Products</div>`;
+    html += products.map(p => {
+      const loc = findNodeForProduct(p.id);
+      const aisleName = loc ? aislesById[loc.node.aisleId].name : '';
+      return `
+      <button data-product-id="${p.id}" class="search-result-product w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-700/60 text-left">
+        <img src="${p.imageUrl}" class="w-10 h-10 rounded-lg object-cover bg-slate-700 shrink-0" />
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-medium truncate">${escapeHtml(p.title)}</div>
+          <div class="text-xs text-slate-400 truncate">${escapeHtml(p.brand)} · ${aisleName}</div>
+        </div>
+        <div class="text-sm font-semibold text-emerald-400 shrink-0">$${p.price.toFixed(2)}</div>
+      </button>`;
+    }).join('');
+  }
+  if (aisles.length) {
+    html += `<div class="px-3 pt-3 pb-1 text-[11px] uppercase tracking-wide text-slate-500 border-t border-slate-700">Aisles</div>`;
+    html += aisles.map(a => `
+      <button data-aisle-id="${a.aisleId}" class="search-result-aisle w-full flex items-center gap-3 px-3 py-2 hover:bg-slate-700/60 text-left">
+        <span class="w-10 h-10 rounded-lg bg-slate-700 flex items-center justify-center shrink-0"><i data-lucide="map-pin" class="w-5 h-5 text-emerald-400"></i></span>
+        <div class="text-sm font-medium">${escapeHtml(a.name)}</div>
+      </button>`).join('');
+  }
+
+  searchResults.innerHTML = html;
+  searchResults.classList.remove('hidden');
+  refreshIcons();
+}
+
+searchInput.addEventListener('input', e => {
+  const q = e.target.value;
+  searchClearBtn.classList.toggle('hidden', !q);
+  if (q.trim()) renderSearchResults(q);
+  else searchResults.classList.add('hidden');
+});
+searchInput.addEventListener('focus', () => { if (searchInput.value.trim()) renderSearchResults(searchInput.value); });
+searchClearBtn.addEventListener('click', () => {
+  searchInput.value = '';
+  searchClearBtn.classList.add('hidden');
+  searchResults.classList.add('hidden');
+  searchInput.focus();
+});
+
+searchResults.addEventListener('click', e => {
+  const productBtn = e.target.closest('.search-result-product');
+  const aisleBtn = e.target.closest('.search-result-aisle');
+  if (productBtn) teleportToProduct(productBtn.dataset.productId);
+  if (aisleBtn) jumpToAisle(aisleBtn.dataset.aisleId);
+  closeSearch();
+});
+
+document.addEventListener('click', e => {
+  if (!document.getElementById('searchWrap').contains(e.target)) closeSearch();
+});
+
+function closeSearch() {
+  searchResults.classList.add('hidden');
+}
+
+// CRITICAL TELEPORT FEATURE ------------------------------------------------
+function teleportToProduct(productId) {
+  const found = findNodeForProduct(productId);
+  if (!found) return;
+  const { node, anchor } = found;
+
+  const finish = () => {
+    setTimeout(() => {
+      state.viewer.lookAt(anchor.pitch, anchor.yaw, 90, 1200);
+      pulseHotspot(productId);
+    }, 60);
+  };
+
+  if (state.currentNodeId === node.nodeId) {
+    finish();
+  } else {
+    state.viewer.loadScene(node.nodeId, anchor.pitch, anchor.yaw, 100);
+    // wait for the new scene (and its hotspot DOM) to finish mounting
+    const onChange = sceneId => {
+      if (sceneId !== node.nodeId) return;
+      state.viewer.off('scenechange', onChange);
+      setTimeout(() => pulseHotspot(productId), 400);
+    };
+    state.viewer.on('scenechange', onChange);
+  }
+
+  showToast(`Teleporting to ${DATA.products[productId].title}…`, 'navigation-2');
+}
+
+function pulseHotspot(productId) {
+  const el = document.getElementById(`hotspot-product-${productId}`);
+  if (!el) return;
+  el.classList.add('pulse-highlight');
+  setTimeout(() => el.classList.remove('pulse-highlight'), 2800);
+}
+
+function jumpToAisle(aisleId) {
+  const node = DATA.nodes.find(n => n.aisleId === aisleId);
+  if (!node) return;
+  if (state.currentNodeId !== node.nodeId) state.viewer.loadScene(node.nodeId, 0, 0, 100);
+  showToast(`Jumped to ${aislesById[aisleId].name}`, 'map-pin');
+}
+
+// Aisle jump <select>
+const aisleJumpSel = document.getElementById('aisleJump');
+DATA.aisles.forEach(a => {
+  const opt = document.createElement('option');
+  opt.value = a.aisleId;
+  opt.textContent = a.name;
+  aisleJumpSel.appendChild(opt);
+});
+aisleJumpSel.addEventListener('change', e => {
+  if (e.target.value) jumpToAisle(e.target.value);
+  e.target.value = '';
+});
+
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* =====================================================================================
+   MINIMAP (SVG floorplan, player position + radar cone synced to yaw)
+===================================================================================== */
+const MINIMAP_ZONES = [
+  { x: 2,  y: 62, w: 26, h: 34, fill: '#0369a1', label: 'Entrance' },
+  { x: 30, y: 18, w: 40, h: 62, fill: '#15803d', label: 'Produce'  },
+  { x: 72, y: 4,  w: 26, h: 40, fill: '#b45309', label: 'Bakery'   }
+];
+
+function initMinimap() {
+  const zonesG = document.getElementById('minimapZones');
+  zonesG.innerHTML = MINIMAP_ZONES.map(z => `
+    <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="3" fill="${z.fill}" opacity="0.45"></rect>
+    <text x="${z.x + z.w / 2}" y="${z.y + z.h / 2}" font-size="4.5" fill="white" text-anchor="middle" opacity="0.8">${z.label}</text>
+  `).join('');
+}
+
+function updateMinimapPosition() {
+  const node = nodesById[state.currentNodeId];
+  const px = node.minimap.x * 100;
+  const py = node.minimap.y * 100;
+  document.getElementById('playerMarker').setAttribute('transform', `translate(${px},${py})`);
+}
+
+function startRadarLoop() {
+  const cone = document.getElementById('radarCone');
+  function tick() {
+    if (state.viewer) {
+      try {
+        const yaw = state.viewer.getYaw();
+        cone.setAttribute('transform', `rotate(${yaw})`);
+      } catch (err) { /* viewer not yet ready between scene loads */ }
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+/* =====================================================================================
+   PRODUCT DRAWER (MODAL)
+===================================================================================== */
+const productModalBackdrop = document.getElementById('productModalBackdrop');
+
+function openProductDrawer(productId) {
+  const p = DATA.products[productId];
+  if (!p) return;
+  state.activeProductId = productId;
+  state.modalQty = 1;
+
+  document.getElementById('productModalImg').src = p.imageUrl;
+  document.getElementById('productModalImg').alt = p.title;
+  document.getElementById('productModalTitle').textContent = p.title;
+  document.getElementById('productModalBrand').textContent = p.brand;
+  document.getElementById('productModalPrice').textContent = p.price.toFixed(2);
+  document.getElementById('productModalUnit').textContent = `/ ${p.unit}`;
+  document.getElementById('productModalSku').textContent = `SKU: ${p.sku}`;
+
+  const loc = findNodeForProduct(productId);
+  const shelfEl = document.getElementById('productModalShelf');
+  if (loc) {
+    shelfEl.textContent = SHELF_LABELS[loc.anchor.shelfLevel] || loc.anchor.shelfLevel;
+    shelfEl.classList.remove('hidden');
+  } else {
+    shelfEl.classList.add('hidden');
+  }
+
+  const stockEl = document.getElementById('productModalStock');
+  stockEl.textContent = p.inStock ? 'In Stock' : 'Out of Stock';
+  stockEl.className = `shrink-0 text-xs font-semibold px-2 py-1 rounded-full ${p.inStock ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'}`;
+
+  document.getElementById('productModalQty').textContent = '1';
+  const addBtn = document.getElementById('productModalAddBtn');
+  addBtn.disabled = !p.inStock;
+  addBtn.innerHTML = p.inStock
+    ? '<i data-lucide="shopping-cart" class="w-4 h-4"></i> Add to Cart'
+    : '<i data-lucide="ban" class="w-4 h-4"></i> Out of Stock';
+
+  productModalBackdrop.classList.remove('hidden');
+  refreshIcons();
+}
+
+function closeProductDrawer() {
+  productModalBackdrop.classList.add('hidden');
+  state.activeProductId = null;
+}
+
+document.getElementById('productModalClose').addEventListener('click', closeProductDrawer);
+productModalBackdrop.addEventListener('click', e => { if (e.target === productModalBackdrop) closeProductDrawer(); });
+
+document.getElementById('productModalIncr').addEventListener('click', () => {
+  state.modalQty = Math.min(state.modalQty + 1, 99);
+  document.getElementById('productModalQty').textContent = state.modalQty;
+});
+document.getElementById('productModalDecr').addEventListener('click', () => {
+  state.modalQty = Math.max(state.modalQty - 1, 1);
+  document.getElementById('productModalQty').textContent = state.modalQty;
+});
+document.getElementById('productModalAddBtn').addEventListener('click', () => {
+  if (!state.activeProductId) return;
+  const p = DATA.products[state.activeProductId];
+  if (!p.inStock) return;
+  addToCart(state.activeProductId, state.modalQty);
+  showToast(`Added ${state.modalQty} × ${p.title} to cart`, 'check-circle-2');
+  closeProductDrawer();
+});
+
+/* =====================================================================================
+   CART STATE + SLIDE-OUT DRAWER
+===================================================================================== */
+const cartDrawer = document.getElementById('cartDrawer');
+const cartBackdrop = document.getElementById('cartBackdrop');
+
+function addToCart(productId, qty = 1) {
+  state.cart[productId] = (state.cart[productId] || 0) + qty;
+  renderCart();
+}
+function setCartQty(productId, qty) {
+  if (qty <= 0) delete state.cart[productId];
+  else state.cart[productId] = qty;
+  renderCart();
+}
+function removeFromCart(productId) {
+  delete state.cart[productId];
+  renderCart();
+}
+function cartCount() {
+  return Object.values(state.cart).reduce((sum, q) => sum + q, 0);
+}
+function cartTotal() {
+  return Object.entries(state.cart).reduce((sum, [id, q]) => sum + DATA.products[id].price * q, 0);
+}
+
+function renderCart() {
+  const items = Object.entries(state.cart);
+  const itemsEl = document.getElementById('cartItems');
+  const emptyEl = document.getElementById('cartEmptyState');
+  const checkoutBtn = document.getElementById('checkoutBtn');
+
+  if (!items.length) {
+    itemsEl.classList.add('hidden');
+    emptyEl.classList.remove('hidden');
+    checkoutBtn.disabled = true;
+  } else {
+    itemsEl.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+    checkoutBtn.disabled = false;
+    itemsEl.innerHTML = items.map(([id, qty]) => {
+      const p = DATA.products[id];
+      return `
+      <div class="flex items-center gap-3 bg-slate-800/60 rounded-xl p-3">
+        <img src="${p.imageUrl}" class="w-14 h-14 rounded-lg object-cover bg-slate-700 shrink-0" />
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-medium truncate">${escapeHtml(p.title)}</div>
+          <div class="text-xs text-slate-400">$${p.price.toFixed(2)} / ${p.unit}</div>
+          <div class="flex items-center gap-2 mt-1.5">
+            <button data-decr="${id}" class="w-6 h-6 flex items-center justify-center bg-slate-700 hover:bg-slate-600 rounded">−</button>
+            <span class="text-sm w-5 text-center">${qty}</span>
+            <button data-incr="${id}" class="w-6 h-6 flex items-center justify-center bg-slate-700 hover:bg-slate-600 rounded">+</button>
+          </div>
+        </div>
+        <div class="flex flex-col items-end gap-2 shrink-0">
+          <span class="text-sm font-semibold text-emerald-400">$${(p.price * qty).toFixed(2)}</span>
+          <button data-remove="${id}" class="text-slate-500 hover:text-red-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  const total = cartTotal();
+  document.getElementById('cartSubtotal').textContent = `$${total.toFixed(2)}`;
+  document.getElementById('cartTotal').textContent = `$${total.toFixed(2)}`;
+
+  const badge = document.getElementById('cartBadge');
+  const count = cartCount();
+  badge.textContent = count;
+  badge.classList.toggle('hidden', count === 0);
+
+  refreshIcons();
+}
+
+document.getElementById('cartItems').addEventListener('click', e => {
+  const incr = e.target.closest('[data-incr]');
+  const decr = e.target.closest('[data-decr]');
+  const remove = e.target.closest('[data-remove]');
+  if (incr) setCartQty(incr.dataset.incr, (state.cart[incr.dataset.incr] || 0) + 1);
+  if (decr) setCartQty(decr.dataset.decr, (state.cart[decr.dataset.decr] || 0) - 1);
+  if (remove) removeFromCart(remove.dataset.remove);
+});
+
+function openCart() {
+  cartBackdrop.classList.remove('hidden');
+  requestAnimationFrame(() => cartDrawer.classList.remove('translate-x-full'));
+}
+function closeCart() {
+  cartDrawer.classList.add('translate-x-full');
+  setTimeout(() => cartBackdrop.classList.add('hidden'), 300);
+}
+document.getElementById('cartBtn').addEventListener('click', openCart);
+document.getElementById('cartCloseBtn').addEventListener('click', closeCart);
+cartBackdrop.addEventListener('click', closeCart);
+
+document.getElementById('checkoutBtn').addEventListener('click', () => {
+  const total = cartTotal();
+  showToast(`Order placed! Total charged: $${total.toFixed(2)}`, 'check-circle-2');
+  state.cart = {};
+  renderCart();
+  closeCart();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  closeCart();
+  closeProductDrawer();
+  closeSearch();
+});
+
+/* =====================================================================================
+   TOAST NOTIFICATIONS
+===================================================================================== */
+let toastTimer = null;
+function showToast(message, icon = 'info') {
+  const toast = document.getElementById('toast');
+  toast.innerHTML = `<i data-lucide="${icon}" class="w-4 h-4 text-emerald-400"></i><span>${escapeHtml(message)}</span>`;
+  toast.classList.remove('hidden');
+  refreshIcons();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), 2800);
+}
+
+/* =====================================================================================
+   BOOTSTRAP
+===================================================================================== */
+window.addEventListener('DOMContentLoaded', () => {
+  initMinimap();
+  initViewer();
+  renderCart();
+  refreshIcons();
+});
+</script>
+</body>
+</html>
